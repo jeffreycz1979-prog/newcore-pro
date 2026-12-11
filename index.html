@@ -1005,7 +1005,7 @@ var ATT_CLASS = {'V':'att-V','\u25cb':'att-o','\u25cf':'att-ob','\u25b3':'att-d'
 function jsonpCall(params, callback) {
   var cbName = '__ncCb' + (cbCounter++);
   // 自動帶入 sheetId（所有 API 呼叫都需要）
-  var fullParams = Object.assign({ sheetId: SHEET_ID }, params);
+    var fullParams = Object.assign({ sheetId: SHEET_ID, authCode: AUTH_CODE }, params);
   var url = API_URL + '?callback=' + cbName;
   Object.keys(fullParams).forEach(function(k) {
     url += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(fullParams[k] === null ? '' : fullParams[k]);
