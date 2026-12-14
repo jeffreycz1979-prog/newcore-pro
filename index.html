@@ -788,7 +788,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
           <button class="rpt-btn" id="share-img-btn" onclick="shareReport('png')">🖼️ 圖片（分享到 LINE）</button>
           <button class="rpt-btn" id="share-pdf-btn" onclick="shareReport('pdf')">📄 PDF</button>
-          <button class="rpt-btn secondary" onclick="genComment()">🤖 Gemini 生成評語</button>
+          <button class="rpt-btn secondary" id="gen-comment-btn" onclick="genComment()">🤖 Gemini 生成評語</button>
         </div>
       </div>
     </div>
@@ -2202,7 +2202,7 @@ function drawRadar(vals) {
 function genComment() {
   if (!reportData || !GEMINI_API_KEY) { showToast('❌ 請先載入成績單並連線'); return; }
   var d = reportData;
-  var btn = document.querySelector('.rpt-btn.secondary');
+  var btn = document.getElementById('gen-comment-btn');   // 原本抓第一個 .secondary，會抓到 Email 的「儲存」按鈕
   btn.textContent = '⏳ 生成中...'; btn.disabled = true;
   var prompt = [
     '你是一位英語補習班老師，請用中文寫一段30-50字的學生學期評語。',
