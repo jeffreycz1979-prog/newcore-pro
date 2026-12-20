@@ -1340,9 +1340,10 @@ function onClassChange() {
 // 第 2 列日期只有「MM/dd」沒有年份，跨年的班不能直接比字串（01/06 會小於 12/20）。
 // 推算方式：堂次照欄位順序排，月份變小就算進入下一年；再看今天落在班期哪一段。
 // 前提：① 欄位照上課先後排 ② 一個班不超過一年。
-// 今天不在班期內（還沒開課或已結業），或日期讀不懂時，沿用原本的比法。
+// 今天不在班期內：離第一堂近（還沒開課）選第一堂，離最後一堂近（已結業）選最後一堂。
+// 日期都讀不懂時，沿用原本的比法。
 function pickDefaultLessonIdx(dates, now) {
-  var keys = [], yearOff = 0, prevM = 0, first = null, last = null;
+  var keys = [], yearOff = 0, prevM = 0, first = null, last = null, firstIdx = 0, lastIdx = 0;
   for (var i = 0; i < dates.length; i++) {
     var m = /^(\d{1,2})\/(\d{1,2})/.exec(String(dates[i].dateText || '').trim());
     if (!m) { keys.push(null); continue; }
@@ -1351,8 +1352,8 @@ function pickDefaultLessonIdx(dates, now) {
     prevM = mm;
     var key = yearOff * 10000 + mm * 100 + dd;   // 例：第二年 01/06 → 10106
     keys.push(key);
-    if (first === null) first = key;
-    last = key;
+    if (first === null) { first = key; firstIdx = i; }
+    last = key; lastIdx = i;
   }
   var todayKey = null;
   if (first !== null) {
@@ -1362,8 +1363,16 @@ function pickDefaultLessonIdx(dates, now) {
     }
   }
   var idx = 0;
+  if (todayKey === null && first !== null) {
+    // 不在班期內：比「今天往後到第一堂」和「最後一堂往後到今天」各差幾天（只看月日，一年 365 天繞圈）
+    var dayOfYear = function (mm, dd) { return Math.round((new Date(2001, mm - 1, dd) - new Date(2001, 0, 1)) / 86400000); };
+    var td = dayOfYear(now.getMonth() + 1, now.getDate());
+    var toFirst = (dayOfYear(Math.floor(first % 10000 / 100), first % 100) - td + 365) % 365;
+    var sinceLast = (td - dayOfYear(Math.floor(last % 10000 / 100), last % 100) + 365) % 365;
+    return toFirst < sinceLast ? firstIdx : lastIdx;
+  }
   if (todayKey === null) {
-    // 原本的比法（同一年內的班結果不變）
+    // 日期都讀不懂：原本的比法
     var todayMMDD = ('0' + (now.getMonth() + 1)).slice(-2) + '/' + ('0' + now.getDate()).slice(-2);
     for (var j = 0; j < dates.length; j++) {
       if (dates[j].dateText.indexOf(todayMMDD) !== -1) { idx = j; break; }
