@@ -1324,12 +1324,7 @@ function onClassChange() {
     if (err || !dates) { dateSel.innerHTML = '<option value="">❌ 讀取失敗</option>'; return; }
     availDates = dates;
     if (!dates.length) { dateSel.innerHTML = '<option value="">（無可用堂次）</option>'; return; }
-    var todayMMDD = getTodayMMDD();
-    var defaultIdx = 0;
-    for (var i = 0; i < dates.length; i++) {
-      if (dates[i].dateText.indexOf(todayMMDD) !== -1) { defaultIdx = i; break; }
-      if (dates[i].dateText < todayMMDD) defaultIdx = i;
-    }
+    var defaultIdx = pickDefaultLessonIdx(dates, new Date());
     dateSel.innerHTML = '<option value="">請選擇堂次...</option>';
     for (var i = 0; i < dates.length; i++) {
       var d = dates[i];
@@ -1339,6 +1334,49 @@ function onClassChange() {
     dateSel.selectedIndex = defaultIdx + 1;
     onDateChange();
   });
+}
+
+// 點名頁預設堂次：今天那一堂；今天沒課就選今天之前最近的一堂
+// 第 2 列日期只有「MM/dd」沒有年份，跨年的班不能直接比字串（01/06 會小於 12/20）。
+// 推算方式：堂次照欄位順序排，月份變小就算進入下一年；再看今天落在班期哪一段。
+// 前提：① 欄位照上課先後排 ② 一個班不超過一年。
+// 今天不在班期內（還沒開課或已結業），或日期讀不懂時，沿用原本的比法。
+function pickDefaultLessonIdx(dates, now) {
+  var keys = [], yearOff = 0, prevM = 0, first = null, last = null;
+  for (var i = 0; i < dates.length; i++) {
+    var m = /^(\d{1,2})\/(\d{1,2})/.exec(String(dates[i].dateText || '').trim());
+    if (!m) { keys.push(null); continue; }
+    var mm = parseInt(m[1], 10), dd = parseInt(m[2], 10);
+    if (prevM && mm < prevM) yearOff++;
+    prevM = mm;
+    var key = yearOff * 10000 + mm * 100 + dd;   // 例：第二年 01/06 → 10106
+    keys.push(key);
+    if (first === null) first = key;
+    last = key;
+  }
+  var todayKey = null;
+  if (first !== null) {
+    var t = (now.getMonth() + 1) * 100 + now.getDate();
+    for (var y = 0; y <= yearOff; y++) {
+      if (y * 10000 + t >= first && y * 10000 + t <= last) { todayKey = y * 10000 + t; break; }
+    }
+  }
+  var idx = 0;
+  if (todayKey === null) {
+    // 原本的比法（同一年內的班結果不變）
+    var todayMMDD = ('0' + (now.getMonth() + 1)).slice(-2) + '/' + ('0' + now.getDate()).slice(-2);
+    for (var j = 0; j < dates.length; j++) {
+      if (dates[j].dateText.indexOf(todayMMDD) !== -1) { idx = j; break; }
+      if (dates[j].dateText < todayMMDD) idx = j;
+    }
+    return idx;
+  }
+  for (var k = 0; k < keys.length; k++) {
+    if (keys[k] === null) continue;
+    if (keys[k] > todayKey) break;
+    idx = k;
+  }
+  return idx;
 }
 
 // ✅ 修正 3：onDateChange 立即清空狀態，防止舊資料殘留
