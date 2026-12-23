@@ -1694,7 +1694,9 @@ function updateSummaryCell(studentIdx, lessonIdx) {
 
   var attCls     = ATT_CLASS[rec.att] || '';
   var needMakeup = (rec.att === '○' || rec.att === '△');
-  var needHw     = (rec.att !== '' && rec.att !== '●' && rec.att !== '▲' && rec.score === '');
+  // 沒有作業的堂次（後端 lessons[].noHw）不標缺作業；「-」＝未入班／已離班
+  var noHw       = !!(summaryData.lessons[lessonIdx] && summaryData.lessons[lessonIdx].noHw);
+  var needHw     = (!noHw && rec.att !== '' && rec.att !== '-' && rec.att !== '●' && rec.att !== '▲' && rec.score === '');
   td.className   = needMakeup ? 'missing-makeup' : (needHw ? 'missing-hw' : '');
 
   var attDisplay = rec.att
@@ -1765,7 +1767,7 @@ function renderSummaryTable() {
       var rec=st.lessonRecords[l]||{att:'',score:'',attRow:0,attCol:0,scoreRow:0,scoreCol:0};
       var attCls=ATT_CLASS[rec.att]||'';
       var needMakeup=rec.att==='\u25cb'||rec.att==='\u25b3';
-      var needHw=rec.att!==''&&rec.att!=='\u25cf'&&rec.att!=='\u25b2'&&rec.score===''&&(rec.att==='V'||rec.att==='\u229d');
+      var needHw=!lessons[l].noHw&&rec.att!==''&&rec.att!=='\u25cf'&&rec.att!=='\u25b2'&&rec.score===''&&(rec.att==='V'||rec.att==='\u229d');
       var cellBg=needMakeup?'missing-makeup':(needHw?'missing-hw':'');
       var attDisplay=rec.att?'<span class="'+attCls+'">'+rec.att+'</span>':'<span style="color:#ddd">·</span>';
       var hasScore=rec.score!=='';
