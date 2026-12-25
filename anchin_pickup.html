@@ -580,6 +580,11 @@ async function useRoster(ym, force) {
     r.legacy = true; r.source = '學生名單';
   }
   if (r.error) throw new Error(r.error);
+  if (!r.legacy && !r.exists && r.source==='學生名單') {   // 還沒用月份名單的月份：接送規則照舊，不能因為更新就少接人
+    const g = await callGAS({action:'getStudents'});
+    if (g.error) throw new Error(g.error);
+    r.students = g.students;
+  }
   if (seq !== rosterSeq) return false;
   setRoster(ym, r);
   return true;
