@@ -1393,7 +1393,7 @@ async function removeHoliday(date) {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker
-        .register('/newcore-pro/anchin_pickup_sw.js', { scope: '/newcore-pro/' })
+        .register('/newcore-pro/anchin_pickup_sw.js', { scope: '/newcore-pro/anchin_pickup' })
         .then(reg => console.log('[PWA] SW 已註冊，scope：', reg.scope))
         .catch(err => console.warn('[PWA] SW 註冊失敗：', err));
     });
