@@ -2,7 +2,7 @@
 // NewCore 安親接車系統 — Service Worker
 // ==========================================
 
-const CACHE_NAME = 'anchin-pickup-v1';
+const CACHE_NAME = 'anchin-pickup-v2';
 
 // 靜態資源：離線也能開啟
 const STATIC_ASSETS = [
@@ -27,7 +27,7 @@ self.addEventListener('activate', event => {
     caches.keys().then(keys =>
       Promise.all(
         keys
-          .filter(key => key !== CACHE_NAME)
+          .filter(key => key.startsWith('anchin-pickup-') && key !== CACHE_NAME)   // 只清自己的快取
           .map(key => {
             console.log('[SW] 清除舊快取：', key);
             return caches.delete(key);
