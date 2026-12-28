@@ -99,7 +99,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans TC',sans
 .date-nav-btn:active{background:var(--gray-light)}
 .date-nav-center{flex:1;text-align:center}
 .date-nav-label{font-size:15px;font-weight:700}
-.date-nav-sub{font-size:11px;color:var(--gray);margin-top:1px}
+.sync-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 12px 0;padding:8px 12px;border-radius:10px;background:#FEF3C7;color:#92400E;font-size:14px;line-height:1.5}
+.sync-bar.hidden{display:none}
+.date-nav-sub{font-size:13px;color:#4B5563;margin-top:1px}
 .today-tag{display:inline-block;padding:2px 8px;background:var(--primary);
            color:#fff;border-radius:10px;font-size:10px;font-weight:700;margin-left:6px}
 
@@ -294,7 +296,7 @@ table.pt th{background:#1E3A8A;color:#fff;font-weight:600;font-size:10px}
 .empty p{font-size:14px}
 
 @media print{
-  .nav,.pg-header,.table-ctrl,.legend,.head-card,.quick-bar,.fab,
+  .nav,.pg-header,.table-ctrl,.legend,.sync-bar,.head-card,.quick-bar,.fab,
   .filter-bar,.date-nav,.holiday-panel,.tmp-section,#sw-offline-banner{display:none!important}
   body{background:#fff}
   .content{padding-bottom:0}
@@ -329,6 +331,8 @@ table.pt th{background:#1E3A8A;color:#fff;font-weight:600;font-size:10px}
     <button class="date-nav-btn" onclick="changeRollDate(1)">›</button>
     <button class="btn btn-outline btn-sm" id="jump-today-btn" style="display:none;margin-left:4px;padding:8px 12px" onclick="jumpToToday()">今日</button>
   </div>
+
+  <div class="sync-bar hidden" id="sync-bar" role="alert"><span id="sync-msg"></span><button class="btn btn-outline btn-sm" onclick="loadRollForDate(currentRollDate,true)">重試</button></div>
 
   <div class="filter-bar">
     <select class="filter-select" id="roll-school-filter" onchange="changeSlot()">
@@ -595,7 +599,6 @@ const THIS_MONTH = TODAY.slice(0,7);
 let roster  = { ym:'', exists:false, source:'', promote:false, legacy:false };   // 目前畫面用的是哪個月
 let offStudents = [];           // 那個月標成「不接」的學生
 let mgmtMonth = THIS_MONTH;
-let rosterSeq = 0;
 
 function shiftMonth(ym, n) {
   const t = Number(ym.slice(0,4))*12 + Number(ym.slice(5)) - 1 + n;
@@ -603,24 +606,112 @@ function shiftMonth(ym, n) {
 }
 function monthName(ym) { return `${ym.slice(0,4)} 年 ${Number(ym.slice(5))} 月`; }
 
-// 換成某個月的名單；回傳 false＝等待時又切到別的月份，這次結果不用
-async function useRoster(ym, force) {
-  if (!force && roster.ym === ym) { rosterSeq++; return true; }
-  const seq = ++rosterSeq;
-  let r = await callGAS({action:'getRoster', ym});
-  if (r.error && /Unknown action/.test(r.error)) {   // 後端還沒更新：照舊讀「學生名單」
-    r = await callGAS({action:'getStudents'});
-    r.legacy = true; r.source = '學生名單';
-  }
-  if (r.error) throw new Error(r.error);
-  if (!r.legacy && !r.exists && r.source==='學生名單') {   // 還沒用月份名單的月份：接送規則照舊，不能因為更新就少接人
-    const g = await callGAS({action:'getStudents'});
-    if (g.error) throw new Error(g.error);
-    r.students = g.students;
-  }
-  if (seq !== rosterSeq) return false;
-  setRoster(ym, r);
+// ══ 暫存 ══ 讀過的先留著，切換時馬上顯示，背後再更新
+//   ROST 月份名單、HOL 假日、RECS 每天的畫記（點名頁和總表共用同一份）
+//   手機裡只存這個月的名單和假日，不存電話、備註和畫記；7 天或換通行碼就作廢
+let activeTab='roll', rosterGen=0, holGen=0, tick=0;
+let ROST={};
+const HOL={}, RECS={}, recTick={}, monthDone={}, inflight={}, writes={};
+const KEEP_MS=5*60000, CACHE_KEY='pickup_cache_v1';
+
+function once(key, fn) {   // 同一樣東西正在讀，就等同一次
+  return inflight[key] || (inflight[key]=fn().finally(()=>{ delete inflight[key]; }));
+}
+function hasRoster(ym) { return !!ROST[ym] && !ROST[ym].partial; }
+
+async function ensureRoster(ym, force) {
+  if(!force && hasRoster(ym) && Date.now()-ROST[ym].at<KEEP_MS) return;
+  const gen=rosterGen;
+  await once('r'+gen+ym, async()=>{
+    let r = await callGAS({action:'getRoster', ym});
+    if (r.error && /Unknown action/.test(r.error)) {   // 後端還沒更新：照舊讀「學生名單」
+      r = await callGAS({action:'getStudents'});
+      r.legacy = true; r.source = '學生名單';
+    }
+    if (r.error) throw new Error(r.error);
+    if (!r.legacy && !r.exists && r.source==='學生名單') {   // 還沒用月份名單的月份：接送規則照舊，不能因為更新就少接人
+      const g = await callGAS({action:'getStudents'});
+      if (g.error) throw new Error(g.error);
+      r.students = g.students;
+    }
+    if (gen===rosterGen) keepRoster(ym, r);   // 等待時名單被改過，這次結果不用
+  });
+  if (gen!==rosterGen) await ensureRoster(ym);
+}
+function keepRoster(ym, r) {
+  const text=JSON.stringify(r), old=ROST[ym];
+  if(old && old.text===text) old.at=Date.now();
+  else ROST[ym]={r, text, at:Date.now()};
+  savePhone();
+}
+function applyRoster(ym) {   // 換成某個月的名單；回傳有沒有變
+  if(roster.ym===ym && roster.src===ROST[ym]) return false;
+  setRoster(ym, ROST[ym].r); roster.src=ROST[ym]; roster.partial=!!ROST[ym].partial;
   return true;
+}
+async function ensureHol(ym, force) {
+  if(!force && HOL[ym] && Date.now()-HOL[ym].at<KEEP_MS) return;
+  const gen=holGen;
+  await once('h'+gen+ym, async()=>{
+    const r=await callGAS({action:'getHolidays', yearMonth:ym});
+    if(r.error) throw new Error(r.error);
+    if(gen!==holGen) return;
+    const map={}; (r.holidays||[]).forEach(h=>{ if(h.date) map[h.date]=h.note||'假日'; });
+    HOL[ym]={map, at:Date.now()};
+    savePhone();
+  });
+  if(gen!==holGen) await ensureHol(ym);
+}
+
+// 畫記：start 是開始讀的順序。讀的途中或之後才按的畫記以手機上的為準，不會被舊資料蓋掉
+function keepRecords(date, server, start) {
+  if(start<(recTick[date]||0)) return;
+  recTick[date]=start;
+  const next={};
+  Object.entries(server||{}).forEach(([id,x])=>{ next[id]={...x, status:x.status==='✓'?'ok':x.status==='✗'?'no':x.status||''}; });
+  Object.entries(writes[date]||{}).forEach(([id,w])=>{ if(!w.done || w.done>start) next[id]={...next[id],...w.rec}; });
+  const box=RECS[date]||(RECS[date]={});
+  Object.keys(box).forEach(id=>{ if(!(id in next)) delete box[id]; });
+  Object.assign(box, next);
+}
+async function fetchDay(date) {
+  const start=++tick;
+  const r=await callGAS({action:'getDayRecords', date});
+  if(r.error) throw new Error(r.error);
+  keepRecords(date, r.records, start);
+}
+function fetchMonth(ym) {
+  return once('m'+ym, async()=>{
+    const start=++tick;
+    const r=await callGAS({action:'getMonthRecords', yearMonth:ym});
+    if(r.error) throw new Error(r.error);
+    const d=dateFromStr(ym+'-01');
+    while(formatDate(d).startsWith(ym)) { const k=formatDate(d); keepRecords(k,(r.records||{})[k],start); d.setDate(d.getDate()+1); }
+    monthDone[ym]=true;
+  });
+}
+
+function savePhone() {
+  const x=ROST[THIS_MONTH], h=HOL[THIS_MONTH];
+  if(!x || x.partial || !h) return;
+  const students=(x.r.students||[]).map(({id,name,engName,school,grade,class:cls,type,pickupDays,customTimes,on})=>({id,name,engName,school,grade,class:cls,type,pickupDays,customTimes,on}));
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ym:THIS_MONTH, at:Date.now(), r:{exists:x.r.exists,source:x.r.source,legacy:x.r.legacy,students}, hol:h.map})); } catch(e) {}
+}
+function loadPhone() {
+  try {
+    const c=JSON.parse(localStorage.getItem(CACHE_KEY)||'null');
+    if(!c) return;
+    if(c.ym!==THIS_MONTH || Date.now()-c.at>7*86400000) { localStorage.removeItem(CACHE_KEY); return; }
+    ROST[c.ym]={r:c.r, at:c.at, partial:true};
+    HOL[c.ym]={map:c.hol, at:0};
+  } catch(e) {}
+}
+function forgetAll() {   // 通行碼不對：暫存全部丟掉，畫面也清空
+  try { localStorage.removeItem(CACHE_KEY); } catch(e) {}
+  ROST={}; roster={ym:'',exists:false,source:'',promote:false,legacy:false}; allStudents=[]; offStudents=[];
+  Object.keys(STORE).forEach(k=>delete STORE[k]);
+  ['roll-list','table-area','student-list-area'].forEach(id=>{ document.getElementById(id).innerHTML='<div class="loading">載入中…</div>'; });
+  document.getElementById('head-card').innerHTML=''; shownSlot=null;
 }
 function setRoster(ym, r) {
   roster = { ym, exists:!!r.exists, source:r.source||'', promote:!!r.promote, legacy:!!r.legacy };
@@ -666,6 +757,7 @@ async function callGAS(params) {
     const used = passCode;
     const r = await rawGAS(used ? {...params, k:used} : params);
     if(!r || r.error!=='NEED_CODE') return r;
+    forgetAll();
     if(used===passCode) await askPass(!!used);   // 別的請求已經問到新的，就直接重試
   }
 }
@@ -717,7 +809,21 @@ function rawGAS(params) {
 }
 
 async function postGAS(payload) {
-  return callGAS({ action: payload.action, payload: JSON.stringify(payload) });
+  const a=payload.action, isRoster=/Roster|Student$/.test(a), isHol=/Holiday$/.test(a);
+  const list=a==='saveRecord'?[payload.record]:a==='saveDayRecords'?payload.records.map(x=>({...x,date:payload.date})):[];
+  const mine=list.map(x=>{
+    const w={rec:{status:x.status,notes:x.notes},done:0};
+    (writes[x.date]||(writes[x.date]={}))[x.studentId]=w;
+    return [x.date,x.studentId,w];
+  });
+  const drop=()=>mine.forEach(([d,id,w])=>{ if(writes[d][id]===w) delete writes[d][id]; });
+  try {
+    const r=await callGAS({ action:a, payload: JSON.stringify(payload) });
+    if(r && r.error) drop(); else mine.forEach(([,,w])=>{ w.done=++tick; });
+    if(isRoster) { rosterGen++; ROST={}; }
+    if(isHol) { holGen++; Object.values(HOL).forEach(h=>{ h.at=0; }); }
+    return r;
+  } catch(e) { drop(); if(isRoster) { rosterGen++; ROST={}; } throw e; }
 }
 
 function getPickupTime(s, dow) {
@@ -780,12 +886,9 @@ function switchTab(name, btn) {
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('page-'+name).classList.add('active');
-  btn.classList.add('active');
-  if(name==='roll'){
-    if(roster.ym===currentRollDate.slice(0,7)){ rosterSeq++; updateDateNav(); renderRollList(); buildTmpStudentSel(); }
-    else loadRollForDate(currentRollDate);
-  }
-  if(name==='table' && currentTableMonth) generateTable();   // 重讀，才看得到剛點的名和臨時加接
+  btn.classList.add('active'); activeTab=name;
+  if(name==='roll') loadRollForDate(currentRollDate);
+  if(name==='table') generateTable();
   if(name==='mgmt') loadStudents();
 }
 
@@ -805,45 +908,84 @@ function updateDateNav() {
   const tw = d.toLocaleDateString('zh-TW',{month:'long',day:'numeric'});
   document.getElementById('date-nav-label').innerHTML =
     `${tw}（${dayNames[d.getDay()]}）` + (isToday?'<span class="today-tag">今日</span>':'');
-  document.getElementById('date-nav-sub').textContent = isToday ? '今日接車' : currentRollDate;
+  document.getElementById('date-nav-sub').textContent = (isToday ? '今日接車' : currentRollDate) + (daySynced?`・已更新 ${syncedAt}`:dayError?'・沒有連上':'・更新中…');
   document.getElementById('jump-today-btn').style.display = isToday ? 'none' : 'flex';
 }
 
-async function loadRollForDate(date) {
+let rollSeq=0, daySynced=false, dayError=false, syncedAt='';
+async function loadRollForDate(date, force) {
+  const seq=++rollSeq, ym=date.slice(0,7);
+  const mine=()=>seq===rollSeq && date===currentRollDate && activeTab==='roll';
+  daySynced=false; dayError=false; syncedAt='';
   updateDateNav();
   setTimeBanner(date);
+  document.getElementById('sync-bar').classList.add('hidden');
   document.getElementById('roll-date-label').textContent = (() => {
     const d=dateFromStr(date);
     const dayNames=['日','一','二','三','四','五','六'];
     return d.toLocaleDateString('zh-TW',{year:'numeric',month:'long',day:'numeric'}) +
       `（${dayNames[d.getDay()]}）`;
   })();
+  if(!shownSlot || shownSlot.date!==date) rollOnly=false;
   const el=document.getElementById('roll-list');
-  el.innerHTML='<div class="loading">載入中…</div>';
-  document.getElementById('head-card').innerHTML=''; shownSlot=null; rollOnly=false;
+  if(!paintRoll(date)) {
+    el.innerHTML='<div class="loading">載入中…</div>';
+    document.getElementById('head-card').innerHTML=''; shownSlot=null;
+  }
   try {
-    const [rr, hr, ok] = await Promise.all([
-      callGAS({action:'getDayRecords', date}),
-      callGAS({action:'getHolidays', yearMonth:date.slice(0,7)}),
-      useRoster(date.slice(0,7))
-    ]);
-    if(!ok || date!==currentRollDate) return;
-    rollRecords = rr.records || {};
-    const hols = {};
-    (hr.holidays||[]).forEach(h=>{ hols[h.date]=h.note||'假日'; });
-    window._rollHoliday = hols[date] || null;
-    renderRollList();
+    const before=JSON.stringify(RECS[date]||null), src=ROST[ym], hol=HOL[ym];
+    const base=Promise.all([ensureRoster(ym,force), ensureHol(ym,force)]).then(()=>{   // 名單先到就先顯示人數
+      if(mine() && (src!==ROST[ym] || JSON.stringify(hol?.map)!==JSON.stringify(HOL[ym].map))) paintRoll(date);
+    });
+    await Promise.all([base, fetchDay(date)]);
+    if(!hasRoster(ym)) await ensureRoster(ym);   // 等待時換了通行碼，名單要重讀
+    if(!mine()) return;
+    daySynced=true;
+    syncedAt=new Date().toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false});
+    updateDateNav();
+    if(before!==JSON.stringify(RECS[date]) || roster.src!==ROST[ym]) paintRoll(date); else if(shownSlot) renderHead();
+    prefetch(date);
   } catch(e) {
-    el.innerHTML=`<div class="card" style="color:var(--danger)">⚠️ 載入失敗：${e.message}</div>`;
+    if(!mine()) return;
+    dayError=true; updateDateNav();
+    if(!ROST[ym] || !HOL[ym]) { el.innerHTML=`<div class="card" style="color:var(--danger)">⚠️ 載入失敗：${escHtml(e.message)}</div>`; return; }
+    paintRoll(date);
+    document.getElementById('sync-msg').textContent=`沒有連上，目前是 ${new Date(ROST[ym].at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})} 的名單${RECS[date]?'':'，畫記讀不到'}`;
+    document.getElementById('sync-bar').classList.remove('hidden');
   }
 }
-
-async function refreshRollCall() {
-  const el=document.getElementById('roll-list');
-  el.innerHTML='<div class="loading">載入中…</div>';
-  try { await useRoster(currentRollDate.slice(0,7), true); } catch(e) {}
-  await loadRollForDate(currentRollDate);
+function paintRoll(date) {
+  const ym=date.slice(0,7);
+  if(!ROST[ym] || !HOL[ym]) return false;
+  applyRoster(ym);
+  rollRecords=RECS[date]||{};
+  window._rollHoliday=HOL[ym].map[date]||null;
+  renderRollList();
+  return true;
 }
+// 先把整個月的畫記讀好，換日期才不用等；月底也先讀下個月
+async function prefetch(date) {
+  const ym=date.slice(0,7), d=dateFromStr(date); d.setDate(d.getDate()+7);
+  const next=formatDate(d).slice(0,7);
+  try {
+    if(!monthDone[ym]) await fetchMonth(ym);
+    if(next!==ym) { await Promise.all([ensureRoster(next), ensureHol(next)]); if(!monthDone[next]) await fetchMonth(next); }
+  } catch(e) {}
+}
+function canMark() {   // 畫記還沒讀到就按，會蓋掉別人標的請假和備註
+  if(RECS[currentRollDate]) return true;
+  showToast(dayError?'⚠️ 沒有連上，畫記存不進去':'畫記還在讀取，請等一下');
+  return false;
+}
+// 從背景回到這一頁：跨日就重開，隔一陣子就更新
+let leftAt=0;
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden) { leftAt=Date.now(); return; }
+  if(formatDate(new Date())!==TODAY) { location.reload(); return; }
+  if(leftAt && Date.now()-leftAt>60000 && activeTab==='roll') loadRollForDate(currentRollDate);
+});
+
+async function refreshRollCall() { await loadRollForDate(currentRollDate, true); }
 
 function setTimeBanner(date) {
   const d=dateFromStr(date);
@@ -984,7 +1126,7 @@ function buildCard(s, idx, mapDow, isTmp) {
       </div>
     </div>
     ${notes?`<div class="s-note-bar">📝 ${escHtml(notes)}</div>`:''}
-    ${rollOnly?`<div class="tel-row">${telList(s).map(p=>`<a href="tel:${p.tel}"><span>📞 ${escHtml(p.label)}</span>${escHtml(p.show)}</a>`).join('')||'<span style="font-size:14px;color:var(--gray)">沒有電話資料</span>'}${/手機M|電話D/.test(s.notes||'')?`<span style="font-size:13px;color:#92400E">📝 ${escHtml(s.notes)}</span>`:''}</div>`:''}
+    ${rollOnly?`<div class="tel-row">${telList(s).map(p=>`<a href="tel:${p.tel}"><span>📞 ${escHtml(p.label)}</span>${escHtml(p.show)}</a>`).join('')||'<span style="font-size:14px;color:#4B5563">'+(roster.partial?(dayError?'沒有連上，讀不到電話':'電話讀取中…'):'沒有電話資料')+'</span>'}${/手機M|電話D/.test(s.notes||'')?`<span style="font-size:13px;color:#92400E">📝 ${escHtml(s.notes)}</span>`:''}</div>`:''}
   </div>`;
 }
 
@@ -1007,7 +1149,8 @@ document.getElementById('roll-list').addEventListener('click', e => {
 });
 
 async function toggleStatus(sid, newStatus) {
-  const rec=rollRecords[sid]||{};
+  if(!canMark()) return;
+  const recs=rollRecords, rec=recs[sid]||{};
   const status=rec.status===newStatus?'':newStatus;
   const date=currentRollDate;
   rollRecords[sid]={...rec, status};
@@ -1016,7 +1159,8 @@ async function toggleStatus(sid, newStatus) {
     const r=await postGAS({action:'saveRecord', record:{date, studentId:sid, status, notes:rec.notes||''}});
     if(r&&r.error) throw new Error(r.error);
   } catch(e) {
-    if(date===currentRollDate && rollRecords[sid]?.status===status){ rollRecords[sid]={...rollRecords[sid], status:rec.status||''}; renderRollList(); }
+    if(recs[sid]?.status===status) recs[sid]={...recs[sid], status:rec.status||''};
+    if(date===currentRollDate && activeTab==='roll') renderRollList();
     showToast(`⚠️ ${getStored(sid)?.name||''} 沒有存到，請再按一次`, 4000);
   }
 }
@@ -1067,7 +1211,7 @@ function renderHead() {
       }));
     const other=tmpStudents.filter(s=>!s.school).length;
     box.innerHTML=slots.length?`<div class="hc-title">選一趟，看應接人數</div><div class="slot-grid">${slots.map(x=>
-      `<button class="slot-btn${x.left?'':' done'}" data-school="${escHtml(x.sc)}" data-time="${x.tm}">${escHtml(x.sc)} ${ptLabel(x.tm)}<b>${x.need} 人</b><small>${x.left?`還有 ${x.left} 位沒畫記`:'✓ 都畫好了'}</small></button>`).join('')}</div>${
+      `<button class="slot-btn${x.left||!RECS[currentRollDate]?'':' done'}" data-school="${escHtml(x.sc)}" data-time="${x.tm}">${escHtml(x.sc)} ${ptLabel(x.tm)}<b>${x.need} 人</b><small>${!RECS[currentRollDate]?(dayError?'畫記讀不到':'畫記讀取中…'):x.left?`還有 ${x.left} 位沒畫記`:'✓ 都畫好了'}</small></button>`).join('')}</div>${
       other?`<div class="hc-sub" style="margin-top:8px">另有 ${other} 位名單外的臨時加接，會列在每一趟</div>`:''}`:'';
     return;
   }
@@ -1080,11 +1224,12 @@ function renderHead() {
   box.innerHTML=`<div class="hc-title">${escHtml(school)}・${ptLabel(time)}</div>
     <div class="hc-need">應接<b>${n-no.length}</b>人</div>
     <div class="hc-sub">${grades}</div>${extra}
-    <div class="hc-state${left?'':' done'}">${left?`還有 ${left} 位沒畫記`:`✓ 全部畫好：接到 ${n-no.length} 人${no.length?`、請假 ${no.length} 人`:''}`}</div>
+    ${!RECS[currentRollDate]?`<div class="hc-state">${dayError?'⚠️ 畫記讀不到':'畫記讀取中…'}<br>請假和臨時加接還沒算進去</div>`:`<div class="hc-state${left?'':' done'}">${left?`還有 ${left} 位沒畫記`:`✓ 全部畫好：接到 ${n-no.length} 人${no.length?`、請假 ${no.length} 人`:''}`}</div>
     ${left?`<div class="hc-btns">
-      <button class="btn" style="background:var(--success);color:#fff" data-head="all">✅ 全部到齊</button>
+      ${daySynced?'<button class="btn" style="background:var(--success);color:#fff" data-head="all">✅ 全部到齊</button>'
+        :`<button class="btn btn-gray" data-head="all">${dayError?'⚠️ 沒有連上':'更新中…'}</button>`}
       <button class="btn btn-outline" data-head="only">${rollOnly?'顯示全部學生':'🔍 看誰沒畫記'}</button>
-    </div>`:''}`;
+    </div>`:''}`}`;
 }
 document.getElementById('head-card').addEventListener('click', e=>{
   const slot=e.target.closest('[data-school]'), btn=e.target.closest('[data-head]');
@@ -1103,8 +1248,9 @@ function changeSlot() { warnMissing(); rollOnly=false; renderRollList(); }
 function warnMissing() {
   const s=shownSlot;
   if(!s || !s.school || !s.time || s.date!==currentRollDate) return;
+  if(!RECS[s.date]) return;
   const all=slotPool(s.school,s.time).all, left=unmarked(all);
-  if(!left.length || left.length===all.length) return;
+  if(!left.length || !all.some(x=>rollRecords[x.id]?.status==='ok')) return;   // 只先標請假的，不算開始點名
   missSlot=s;
   document.getElementById('miss-title').textContent=`${s.school} ${ptLabel(s.time)}，還有 ${left.length} 位沒畫記`;
   document.getElementById('miss-names').textContent=left.map(x=>x.name).join('、');
@@ -1116,11 +1262,8 @@ async function backToMiss() {
   const s=missSlot, tab=document.querySelectorAll('.nav-btn')[0];
   document.getElementById('roll-school-filter').value=s.school;
   document.getElementById('roll-time-filter').value=s.time;
-  if(currentRollDate!==s.date || roster.ym!==s.date.slice(0,7)) {
-    currentRollDate=s.date;
-    if(!tab.classList.contains('active')) switchTab('roll', tab);
-    await loadRollForDate(s.date);
-  } else if(!tab.classList.contains('active')) switchTab('roll', tab);
+  currentRollDate=s.date;
+  if(activeTab!=='roll') switchTab('roll', tab); else loadRollForDate(s.date);
   document.getElementById('roll-school-filter').value=s.school;
   document.getElementById('roll-time-filter').value=s.time;
   rollOnly=true; renderRollList();
@@ -1130,11 +1273,13 @@ async function backToMiss() {
 async function quickAllCheck() {
   const s=shownSlot, date=currentRollDate;
   if(!s || !s.school || !s.time) { showToast('請先選學校和時段'); return; }
+  if(!canMark()) return;
+  if(!daySynced) { showToast(dayError?'⚠️ 沒有連上，請按重試':'正在更新畫記，請等一下'); return; }
   const all=slotPool(s.school,s.time).all, pool=unmarked(all);
   const need=all.filter(x=>rollRecords[x.id]?.status!=='no').length;
   if(!pool.length) { showToast('已全部標記過了'); return; }
   if(!confirm(`${s.school} ${ptLabel(s.time)}\n\n數到 ${need} 人、都對過臉了嗎？\n按確定，沒畫記的 ${pool.length} 位會全部畫成「接到」。`)) return;
-  const ids=pool.map(x=>x.id);
+  const ids=pool.map(x=>x.id), recs=rollRecords;
   ids.forEach(id=>{ rollRecords[id]={...(rollRecords[id]||{}),status:'ok'}; });
   renderRollList();
   try {
@@ -1142,21 +1287,31 @@ async function quickAllCheck() {
     if(r&&r.error) throw new Error(r.error);
     showToast(`✅ 已標記 ${ids.length} 位接到`);
   } catch(e) {
-    if(date===currentRollDate) await loadRollForDate(date);
+    ids.forEach(id=>{ if(recs[id]) recs[id]={...recs[id],status:''}; });
+    if(date===currentRollDate && activeTab==='roll') { renderRollList(); await loadRollForDate(date); }
     showToast('⚠️ 可能沒有存到，請看一下畫記，再按一次', 4000);
   }
 }
 
 async function clearAllRecords() {
-  if(!confirm('確定清除此日所有點名記錄？')) return;
+  if(!canMark() || !confirm('確定清除此日所有點名記錄？')) return;
   const d=dateFromStr(currentRollDate);
   const mapDow=(()=>{const w=d.getDay();return(w===0||w===6)?0:w;})();
   syncTemps();
   const all=[...allStudents.filter(s=>mapDow>0&&shouldPickup(s,mapDow)),...tmpStudents];
-  all.forEach(s=>{ rollRecords[s.id]={status:'',notes:''}; updateCardUI(s.id,''); });
-  if(all.length) await postGAS({action:'saveDayRecords', date:currentRollDate, records:all.map(s=>({studentId:s.id,status:'',notes:''}))});
+  const date=currentRollDate, recs=rollRecords, old={...recs};
+  all.forEach(s=>{ recs[s.id]={status:'',notes:''}; });
   renderRollList();
-  showToast('已清除記錄');
+  if(!all.length) return;
+  try {
+    const r=await postGAS({action:'saveDayRecords', date, records:all.map(s=>({studentId:s.id,status:'',notes:''}))});
+    if(r&&r.error) throw new Error(r.error);
+    showToast('已清除記錄');
+  } catch(e) {
+    all.forEach(s=>{ if(old[s.id]) recs[s.id]=old[s.id]; else delete recs[s.id]; });
+    if(date===currentRollDate && activeTab==='roll') renderRollList();
+    showToast('⚠️ 沒有清除成功，請再試一次', 4000);
+  }
 }
 
 // 平常只列「這天本來不接」的學生；要改時間的學生再展開全部
@@ -1164,12 +1319,13 @@ function buildTmpStudentSel() {
   const sel = document.getElementById('tmp-student-sel');
   if(!sel) return;
   const dow=rollDow(), taken=new Set(tmpStudents.map(t=>t._origId||t.id));
-  const list=[...allStudents,...offStudents].filter(s=>!taken.has(s.id) && (tmpShowAll||!comesOn(s,dow)));
+  const list=[...allStudents,...offStudents].filter(s=>!taken.has(s.id) && (tmpShowAll||!comesOn(s,dow))), cur=sel.value;
   const schools=[...new Set(list.map(s=>s.school))].sort();
   sel.innerHTML = `<option value="">${tmpShowAll?'全部學生':'這天本來不接的學生'}（${list.length} 位）…</option>` +
     schools.map(sc=>`<optgroup label="${escHtml(sc||'沒填學校')}">`+
       list.filter(s=>s.school===sc).map(s=>`<option value="${escHtml(s.id)}">${escHtml(s.name)} ${escHtml(s.class)}班</option>`).join('')+'</optgroup>').join('') +
     (tmpShowAll?'':'<option value="*">要改時間的學生：列出全部…</option>');
+  if(list.some(s=>s.id===cur)) sel.value=cur;   // 背後更新時，選到一半的不要跳掉
 }
 document.getElementById('tmp-student-sel').addEventListener('change', e=>{
   if(e.target.value!=='*') return;
@@ -1177,16 +1333,18 @@ document.getElementById('tmp-student-sel').addEventListener('change', e=>{
 });
 
 async function saveTmp(id, notes, name) {
-  const date=currentRollDate, old=rollRecords[id];
-  rollRecords[id]={status:old?.status||'', notes};
+  if(!canMark()) return false;
+  const date=currentRollDate, recs=rollRecords, old=recs[id];
+  recs[id]={status:old?.status||'', notes};
   tmpShowAll=false; renderRollList();
   try {
-    const r=await postGAS({action:'saveRecord', record:{date, studentId:id, status:rollRecords[id]?.status||'', notes}});
+    const r=await postGAS({action:'saveRecord', record:{date, studentId:id, status:recs[id]?.status||'', notes}});
     if(r.error) throw new Error(r.error);
     showToast(`⚡ 已加入：${name}`);
     return true;
   } catch(e) {
-    if(date===currentRollDate){ if(old) rollRecords[id]=old; else delete rollRecords[id]; renderRollList(); }
+    if(old) recs[id]=old; else delete recs[id];
+    if(date===currentRollDate && activeTab==='roll') renderRollList();
     showToast('⚠️ 沒有加成功，請再試一次');
     return false;
   }
@@ -1211,12 +1369,13 @@ async function addTmpStudent() {
 }
 
 async function removeTmp(sid) {
-  const s=tmpStudents.find(t=>t.id===sid), date=currentRollDate;
+  const s=tmpStudents.find(t=>t.id===sid), date=currentRollDate, recs=rollRecords;
   if(!s || !confirm(`移除臨時加接「${s.name}」？`)) return;
   try {
     const r=await postGAS({action:'saveRecord', record:{date, studentId:sid, status:'', notes:''}});
     if(r.error) throw new Error(r.error);
-    if(date===currentRollDate){ rollRecords[sid]={status:'',notes:''}; renderRollList(); }
+    recs[sid]={status:'',notes:''};
+    if(date===currentRollDate && activeTab==='roll') renderRollList();
     showToast(`已移除：${s.name}`);
   } catch(e){ showToast('⚠️ 沒有移除成功，請再試一次'); }
 }
@@ -1249,7 +1408,7 @@ function openPhoneModal(s) {
     `${s.name}${s.class&&s.class!=='臨時'?' （'+s.class+'班）':''}`;
   const raw=[s.phoneM,s.phoneD].filter(Boolean).join('　'), list=telList(s);
   let html=list.map(phoneRow).join('');
-  if(!list.length) html=`<p style="color:var(--gray);padding:16px 0;text-align:center">${raw?escHtml(raw):'無電話資料'}</p>`;
+  if(!list.length) html=`<p style="color:var(--gray);padding:16px 0;text-align:center">${raw?escHtml(raw):roster.partial?(dayError?'沒有連上，讀不到電話':'電話讀取中，請等幾秒再按一次'):'無電話資料'}</p>`;
   if(s.notes) html+=`<p style="font-size:14px;color:#92400E;padding:10px 0">📝 ${escHtml(s.notes)}</p>`;
   document.getElementById('phone-modal-body').innerHTML=html;
   document.getElementById('phone-overlay').classList.remove('hidden');
@@ -1271,6 +1430,7 @@ document.getElementById('phone-overlay').addEventListener('click', e=>{
 });
 
 function openNotesModal(sid, name) {
+  if(!canMark()) return;
   notesTarget=sid;
   document.getElementById('notes-modal-name').textContent=`備註：${name}`;
   document.getElementById('notes-ta').value=splitNote(rollRecords[sid]?.notes).text;
@@ -1278,13 +1438,16 @@ function openNotesModal(sid, name) {
   setTimeout(()=>document.getElementById('notes-ta').focus(),100);
 }
 async function saveNotes() {
-  const rec=rollRecords[notesTarget]||{};
+  const sid=notesTarget, date=currentRollDate, recs=rollRecords, rec=recs[sid]||{};
   const notes=joinNote(rec.notes, document.getElementById('notes-ta').value.trim());
-  rollRecords[notesTarget]={...rec, notes};
-  await postGAS({action:'saveRecord', record:{date:currentRollDate, studentId:notesTarget, status:rec.status||'', notes}});
-  closeNotesModal();
-  renderRollList();
-  showToast('備註已儲存');
+  try {
+    const r=await postGAS({action:'saveRecord', record:{date, studentId:sid, status:rec.status||'', notes}});
+    if(r&&r.error) throw new Error(r.error);
+    recs[sid]={...recs[sid], status:recs[sid]?.status||'', notes};
+    closeNotesModal();
+    if(date===currentRollDate && activeTab==='roll') renderRollList();
+    showToast('備註已儲存');
+  } catch(e) { showToast('⚠️ 備註沒有存到，請再按一次', 4000); }
 }
 function closeNotesModal(){ document.getElementById('notes-overlay').classList.add('hidden'); notesTarget=null; }
 document.getElementById('notes-overlay').addEventListener('click', e=>{
@@ -1294,29 +1457,33 @@ document.getElementById('notes-overlay').addEventListener('click', e=>{
 async function generateTable() {
   const val=document.getElementById('month-picker').value;
   if(!val){ showToast('請選擇月份'); return; }
-  const [year,month]=val.split('-').map(Number);
   currentTableMonth=val;
-  document.getElementById('table-area').innerHTML='<div class="loading">載入中…</div>';
+  const mine=()=>val===currentTableMonth && activeTab==='table';
+  const shown=hasRoster(val) && HOL[val] && monthDone[val];
+  if(shown) paintTable(val);
+  else document.getElementById('table-area').innerHTML='<div class="loading">載入中…</div>';
+  const look=()=>JSON.stringify([ROST[val]?.text, HOL[val]?.map, getMonthWeekdays(...val.split('-').map(Number)).map(d=>RECS[d.date])]);
+  const before=shown&&look();
   try {
-    const [ok,mr,hr]=await Promise.all([
-      useRoster(val),
-      callGAS({action:'getMonthRecords', yearMonth:val}),
-      callGAS({action:'getHolidays', yearMonth:val})
-    ]);
-    if(!ok || val!==currentTableMonth) return;
-    monthRecords=mr.records||{};
-    monthHolidays={};
-    (hr.holidays||[]).forEach(h=>{
-      if(h.date) monthHolidays[h.date]=h.note||'假日';
-    });
-    renderTableRoster();
-    document.getElementById('print-title').textContent=`安親接車　${year}年${month}月　接車點名表`;
-    renderTable(year,month);
-    renderHolidayChips(val);
-    showToast(`✅ ${year}年${month}月 已載入`);
+    await Promise.all([ensureRoster(val), fetchMonth(val), ensureHol(val)]);
+    if(!hasRoster(val)) await ensureRoster(val);   // 等待時換了通行碼，名單要重讀
+    if(!mine()) return;
+    if(!shown || before!==look() || !document.querySelector('#table-area table')) paintTable(val);
+    if(!shown) showToast(`✅ ${monthName(val)} 已載入`);
   } catch(e){
-    document.getElementById('table-area').innerHTML=`<div class="card" style="color:var(--danger)">⚠️ ${e.message}</div>`;
+    if(!mine()) return;
+    if(shown) showToast('⚠️ 沒有連上，目前是剛才的資料', 4000);
+    else document.getElementById('table-area').innerHTML=`<div class="card" style="color:var(--danger)">⚠️ ${escHtml(e.message)}</div>`;
   }
+}
+function paintTable(val) {
+  const [year,month]=val.split('-').map(Number);
+  applyRoster(val);
+  monthRecords=RECS; monthHolidays=HOL[val].map;
+  renderTableRoster();
+  document.getElementById('print-title').textContent=`安親接車　${year}年${month}月　接車點名表`;
+  renderTable(year,month);
+  renderHolidayChips(val);
 }
 
 function renderTableRoster() {
@@ -1462,6 +1629,7 @@ document.getElementById('table-area').addEventListener('click', async e=>{
   if(!td) return;
   const {date, sid}=td.dataset;
   if(!date || !sid) return;
+  if(!RECS[date]) return;
   const cellKey = date+'_'+sid;
   if(_cellSaving.has(cellKey)) return;
 
@@ -1524,7 +1692,7 @@ async function createRoster() {
     const r=await postGAS({action:'createRoster', ym, promote});
     if(r.error) throw new Error(r.error);
     if(mgmtMonth!==ym) return;
-    rosterSeq++; setRoster(ym, r); renderStudentList();
+    keepRoster(ym, r); applyRoster(ym); renderStudentList();
     showToast(`✅ ${monthName(ym)}名單建好了`);
   } catch(e){ showToast('⚠️ 沒有建立成功：'+e.message); if(mgmtMonth===ym) loadStudents(true); }
 }
@@ -1541,18 +1709,24 @@ async function saveRosterStudent(s, msg) {
 }
 
 async function loadStudents(force) {
-  document.getElementById('mgmt-month').textContent=monthName(mgmtMonth);
-  if(roster.ym!==mgmtMonth){
+  const ym=mgmtMonth, mine=()=>ym===mgmtMonth && activeTab==='mgmt';
+  document.getElementById('mgmt-month').textContent=monthName(ym);
+  const shown=!force && hasRoster(ym);
+  if(shown) { applyRoster(ym); renderStudentList(); }
+  else if(roster.ym!==ym || roster.partial){   // 手機裡存的沒有電話，不能拿來編輯，要等完整的
     document.getElementById('mgmt-roster').innerHTML='';
     document.getElementById('mgmt-add').style.display='none';
     document.getElementById('student-list-area').innerHTML='<div class="loading">載入中…</div>';
   }
   try {
-    if(!await useRoster(mgmtMonth, force)) return;
-    renderStudentList();
+    await ensureRoster(ym, force);
+    if(!mine()) return;
+    const area=document.getElementById('student-list-area');
+    if(shown && (area.contains(document.activeElement) || !document.getElementById('student-overlay').classList.contains('hidden'))) return;   // 正在改，不要重畫
+    if(applyRoster(ym) || !shown) renderStudentList();
   } catch(e){
-    document.getElementById('student-list-area').innerHTML=
-      `<div class="card" style="color:var(--danger)">⚠️ ${e.message}</div>`;
+    if(mine() && !shown) document.getElementById('student-list-area').innerHTML=
+      `<div class="card" style="color:var(--danger)">⚠️ ${escHtml(e.message)}</div>`;
   }
 }
 
@@ -1808,6 +1982,7 @@ async function removeHoliday(date) {
 }
 
 (async function init() {
+  loadPhone();
   const now=new Date();
   document.getElementById('month-picker').value=`${now.getFullYear()}-${pad(now.getMonth()+1)}`;
   updateDateNav();
