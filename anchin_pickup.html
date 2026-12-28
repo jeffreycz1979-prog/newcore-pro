@@ -106,6 +106,25 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans TC',sans
 .time-banner{background:#EFF6FF;border-left:3px solid var(--primary);
              margin:8px 12px;border-radius:0 8px 8px 0;padding:10px 12px;
              font-size:12px;color:#1D4ED8;line-height:1.7}
+.head-card{background:#fff;margin:8px 12px;border-radius:14px;padding:14px;box-shadow:0 1px 4px rgba(0,0,0,.1);text-align:center}
+.head-card:empty{display:none}
+.hc-title{font-size:15px;color:#374151}
+.hc-need{font-size:20px;font-weight:700;margin-top:2px}
+.hc-need b{font-size:56px;line-height:1.1;color:var(--primary);margin:0 4px}
+.hc-sub{font-size:14px;color:#4B5563;line-height:1.6}
+.hc-state{font-size:16px;font-weight:700;margin:10px 0;color:#92400E}
+.hc-state.done{color:#166534}
+.hc-btns{display:flex;gap:8px}
+.hc-btns .btn{flex:1;min-height:52px;font-size:16px;padding:8px}
+.slot-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+.slot-btn{border:1.5px solid var(--border);border-radius:12px;background:#fff;padding:10px 6px;min-height:78px;cursor:pointer;font-family:inherit;color:#1F2937;font-size:14px}
+.slot-btn b{display:block;font-size:24px;color:var(--primary);line-height:1.3}
+.slot-btn small{display:block;font-size:13px;color:#4B5563}
+.slot-btn.done{background:#F0FDF4;border-color:#86EFAC}
+.tel-row{display:flex;flex-direction:column;gap:6px;padding:0 10px 10px 42px}
+.tel-row a{display:flex;align-items:center;gap:8px;min-height:46px;padding:0 12px;border-radius:9px;background:#DCFCE7;color:#166534;font-size:17px;font-weight:700;text-decoration:none}
+.tel-row a span{font-size:13px;font-weight:400}
+.miss-names{font-size:20px;font-weight:700;line-height:1.7;margin:4px 0 8px}
 .quick-bar{display:flex;gap:8px;padding:6px 12px 4px;flex-wrap:wrap}
 
 .grade-header{padding:7px 14px;font-size:11px;font-weight:700;letter-spacing:.5px;color:#fff;margin-top:6px}
@@ -275,7 +294,7 @@ table.pt th{background:#1E3A8A;color:#fff;font-weight:600;font-size:10px}
 .empty p{font-size:14px}
 
 @media print{
-  .nav,.pg-header,.table-ctrl,.legend,.quick-bar,.fab,
+  .nav,.pg-header,.table-ctrl,.legend,.head-card,.quick-bar,.fab,
   .filter-bar,.date-nav,.holiday-panel,.tmp-section,#sw-offline-banner{display:none!important}
   body{background:#fff}
   .content{padding-bottom:0}
@@ -312,20 +331,21 @@ table.pt th{background:#1E3A8A;color:#fff;font-weight:600;font-size:10px}
   </div>
 
   <div class="filter-bar">
-    <select class="filter-select" id="roll-school-filter" onchange="renderRollList()">
+    <select class="filter-select" id="roll-school-filter" onchange="changeSlot()">
       <option value="">🏫 所有學校</option>
     </select>
-    <select class="filter-select" id="roll-time-filter" onchange="renderRollList()">
+    <select class="filter-select" id="roll-time-filter" onchange="changeSlot()">
       <option value="">⏰ 所有時間</option>
       <option value="am">12:00 午間接</option>
       <option value="pm">16:00 下午接</option>
     </select>
   </div>
 
+  <div class="head-card" id="head-card" aria-live="polite"></div>
+
   <div class="time-banner" id="time-banner"></div>
 
   <div class="quick-bar">
-    <button class="btn btn-sm" style="background:var(--success);color:#fff" onclick="quickAllCheck()">✅ 快速全到</button>
     <button class="btn btn-gray btn-sm" onclick="clearAllRecords()">↩ 清除全部</button>
     <button class="btn btn-outline btn-sm" onclick="refreshRollCall()">🔄 重新載入</button>
   </div>
@@ -455,6 +475,19 @@ table.pt th{background:#1E3A8A;color:#fff;font-weight:600;font-size:10px}
     <div id="phone-modal-body"></div>
     <div class="modal-footer">
       <button class="btn btn-gray" onclick="closePhoneModal()">關閉</button>
+    </div>
+  </div>
+</div>
+
+<!-- 還有人沒畫記 Modal -->
+<div class="overlay hidden" id="miss-overlay">
+  <div class="modal" role="alertdialog" aria-labelledby="miss-title">
+    <div class="modal-handle"></div>
+    <div class="modal-title" id="miss-title"></div>
+    <div class="miss-names" id="miss-names"></div>
+    <div class="modal-footer">
+      <button class="btn btn-gray" onclick="closeMiss()">先離開</button>
+      <button class="btn btn-primary" onclick="backToMiss()">回去畫記</button>
     </div>
   </div>
 </div>
@@ -743,6 +776,7 @@ function buildSchoolOptions() {
 }
 
 function switchTab(name, btn) {
+  if(name!=='roll' && document.getElementById('page-roll').classList.contains('active')) warnMissing();
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('page-'+name).classList.add('active');
@@ -756,12 +790,13 @@ function switchTab(name, btn) {
 }
 
 function changeRollDate(delta) {
+  warnMissing();
   const d = dateFromStr(currentRollDate);
   d.setDate(d.getDate()+delta);
   currentRollDate = formatDate(d);
   loadRollForDate(currentRollDate);
 }
-function jumpToToday() { currentRollDate = TODAY; loadRollForDate(TODAY); }
+function jumpToToday() { warnMissing(); currentRollDate = TODAY; loadRollForDate(TODAY); }
 
 function updateDateNav() {
   const d=dateFromStr(currentRollDate);
@@ -785,6 +820,7 @@ async function loadRollForDate(date) {
   })();
   const el=document.getElementById('roll-list');
   el.innerHTML='<div class="loading">載入中…</div>';
+  document.getElementById('head-card').innerHTML=''; shownSlot=null; rollOnly=false;
   try {
     const [rr, hr, ok] = await Promise.all([
       callGAS({action:'getDayRecords', date}),
@@ -844,7 +880,7 @@ function tmpStudentFrom(id, rec) {   // TMP_ 開頭的紀錄還原成學生
   if(!n.tag || !n.name) return null;
   const orig=[...allStudents,...offStudents].find(s=>s.id===id.split('_')[2]);
   return orig?{...orig,id,_origId:orig.id,_fromList:true,type:'臨時換時'}
-    :known||{id,name:n.name,engName:'',class:'',grade:1,type:'臨時',phoneM:'',phoneD:'',customTimes:{},pickupDays:[1,2,3,4,5]};
+    :known||{id,name:n.name,school:id.split('_')[4]||'',_slot:id.split('_')[3]||'',engName:'',class:'',grade:1,type:'臨時',phoneM:'',phoneD:'',customTimes:{},pickupDays:[1,2,3,4,5]};
 }
 function syncTemps() {
   const dow=rollDow();
@@ -859,6 +895,8 @@ function syncTemps() {
 function renderRollList() {
   syncTemps(); buildTmpStudentSel();
   const el=document.getElementById('roll-list');
+  const head=document.getElementById('head-card');
+  head.innerHTML=''; shownSlot=null;
   if(!allStudents.length){
     el.innerHTML='<div class="empty"><div class="e-ico">🎒</div><p>尚無學生資料<br>請至「學生管理」新增</p></div>';
     return;
@@ -880,11 +918,12 @@ function renderRollList() {
   const schoolF = document.getElementById('roll-school-filter')?.value||'';
   const timeF   = document.getElementById('roll-time-filter')?.value||'';
 
-  let students = allStudents.filter(s=>mapDow>0&&shouldPickup(s,mapDow));
-  if(schoolF) students=students.filter(s=>s.school===schoolF);
-  if(timeF)   students=students.filter(s=>getPickupTime(s,mapDow)===timeF);
-
-  const tmpAll = tmpStudents;
+  const pool=slotPool(schoolF,timeF);
+  shownSlot={date:currentRollDate, school:schoolF, time:timeF};
+  if(rollOnly && !unmarked(pool.all).length) rollOnly=false;
+  const show=s=>!rollOnly || !rollRecords[s.id]?.status;
+  const students=pool.students.filter(show), tmpAll=pool.temps.filter(show);
+  renderHead();
 
   let html='', lastGroup='', idx=0;
 
@@ -945,6 +984,7 @@ function buildCard(s, idx, mapDow, isTmp) {
       </div>
     </div>
     ${notes?`<div class="s-note-bar">📝 ${escHtml(notes)}</div>`:''}
+    ${rollOnly?`<div class="tel-row">${telList(s).map(p=>`<a href="tel:${p.tel}"><span>📞 ${escHtml(p.label)}</span>${escHtml(p.show)}</a>`).join('')||'<span style="font-size:14px;color:var(--gray)">沒有電話資料</span>'}${/手機M|電話D/.test(s.notes||'')?`<span style="font-size:13px;color:#92400E">📝 ${escHtml(s.notes)}</span>`:''}</div>`:''}
   </div>`;
 }
 
@@ -969,9 +1009,16 @@ document.getElementById('roll-list').addEventListener('click', e => {
 async function toggleStatus(sid, newStatus) {
   const rec=rollRecords[sid]||{};
   const status=rec.status===newStatus?'':newStatus;
+  const date=currentRollDate;
   rollRecords[sid]={...rec, status};
-  updateCardUI(sid, status);
-  await postGAS({action:'saveRecord', record:{date:currentRollDate, studentId:sid, status, notes:rec.notes||''}});
+  if(rollOnly) renderRollList(); else { updateCardUI(sid, status); renderHead(); }
+  try {
+    const r=await postGAS({action:'saveRecord', record:{date, studentId:sid, status, notes:rec.notes||''}});
+    if(r&&r.error) throw new Error(r.error);
+  } catch(e) {
+    if(date===currentRollDate && rollRecords[sid]?.status===status){ rollRecords[sid]={...rollRecords[sid], status:rec.status||''}; renderRollList(); }
+    showToast(`⚠️ ${getStored(sid)?.name||''} 沒有存到，請再按一次`, 4000);
+  }
 }
 
 function updateCardUI(sid, status) {
@@ -985,19 +1032,119 @@ function updateCardUI(sid, status) {
   });
 }
 
+// ══ 應接人數 ══ 現場先數人頭，上車再畫記，最後檢查有沒有漏
+let rollOnly=false;     // 只看還沒畫記的
+let shownSlot=null;     // 目前畫面上的日期、學校、時段
+let missSlot=null;      // 「回去畫記」要回到哪裡
+
+// 臨時加接的時段：改時間的學生換到另一個時段；平常不接的照年級放學時間；名單外的看加接時選的那一趟
+function tmpTime(s, dow) {
+  if(!s._fromList && !s._added) return s._slot||'';
+  const t=getPickupTime(s,dow), base=t==='none'?getPickupTime({grade:s.grade,customTimes:{}},dow):t;
+  return s._fromList?(base==='am'?'pm':'am'):base;
+}
+function slotPool(school, time) {
+  const dow=rollDow();
+  const moved=new Set(tmpStudents.filter(s=>s._fromList).map(s=>s._origId));   // 已改時間，原本時段不再算
+  const students=allStudents.filter(s=>dow>0 && shouldPickup(s,dow)
+    && (!school||s.school===school) && (!time||getPickupTime(s,dow)===time)
+    && !(moved.has(s.id) && !rollRecords[s.id]?.status));
+  const temps=tmpStudents.filter(s=>(!school||!s.school||s.school===school) && (!time||!tmpTime(s,dow)||tmpTime(s,dow)===time));
+  return {students, temps, all:[...students,...temps]};
+}
+function unmarked(list) { return list.filter(s=>!rollRecords[s.id]?.status); }
+
+function renderHead() {
+  const box=document.getElementById('head-card');
+  if(!shownSlot || !rollDow()) { box.innerHTML=''; return; }
+  const {school,time}=shownSlot;
+  if(!school || !time) {   // 還沒選學校時段：列出今天每一趟，點了直接進去
+    const slots=[], dow=rollDow();
+    [...new Set([...allStudents,...tmpStudents].map(s=>s.school).filter(Boolean))].sort().filter(sc=>!school||sc===school).forEach(sc=>
+      ['am','pm'].filter(x=>!time||x===time).forEach(tm=>{
+        const all=slotPool(sc,tm).all.filter(s=>s.school);   // 沒填學校的臨時加接不重複算進每間
+        if(all.length) slots.push({sc,tm,need:all.filter(s=>rollRecords[s.id]?.status!=='no').length,left:unmarked(all).length});
+      }));
+    const other=tmpStudents.filter(s=>!s.school).length;
+    box.innerHTML=slots.length?`<div class="hc-title">選一趟，看應接人數</div><div class="slot-grid">${slots.map(x=>
+      `<button class="slot-btn${x.left?'':' done'}" data-school="${escHtml(x.sc)}" data-time="${x.tm}">${escHtml(x.sc)} ${ptLabel(x.tm)}<b>${x.need} 人</b><small>${x.left?`還有 ${x.left} 位沒畫記`:'✓ 都畫好了'}</small></button>`).join('')}</div>${
+      other?`<div class="hc-sub" style="margin-top:8px">另有 ${other} 位名單外的臨時加接，會列在每一趟</div>`:''}`:'';
+    return;
+  }
+  const {all,temps}=slotPool(school,time), n=all.length;
+  if(!n) { box.innerHTML=`<div class="hc-title">${escHtml(school)}・${ptLabel(time)}</div><div class="hc-need">這個時段沒有要接的學生</div>`; return; }
+  const no=all.filter(s=>rollRecords[s.id]?.status==='no'), left=unmarked(all).length, tmpN=temps.length;
+  const g={低:0,中:0,高:0}; all.filter(s=>rollRecords[s.id]?.status!=='no' && !(s.type==='臨時')).forEach(s=>g[gradeGroupLabel(s.grade)]++);
+  const grades=Object.keys(g).filter(k=>g[k]).map(k=>`${k}年級 ${g[k]}`).join('・');
+  const extra=[no.length?`請假 ${no.length}：${no.map(s=>escHtml(s.name)).join('、')}`:'', tmpN?`含臨時加接 ${tmpN}：${temps.map(s=>escHtml(s.name)).join('、')}`:''].filter(Boolean).map(x=>`<div class="hc-sub">${x}</div>`).join('');
+  box.innerHTML=`<div class="hc-title">${escHtml(school)}・${ptLabel(time)}</div>
+    <div class="hc-need">應接<b>${n-no.length}</b>人</div>
+    <div class="hc-sub">${grades}</div>${extra}
+    <div class="hc-state${left?'':' done'}">${left?`還有 ${left} 位沒畫記`:`✓ 全部畫好：接到 ${n-no.length} 人${no.length?`、請假 ${no.length} 人`:''}`}</div>
+    ${left?`<div class="hc-btns">
+      <button class="btn" style="background:var(--success);color:#fff" data-head="all">✅ 全部到齊</button>
+      <button class="btn btn-outline" data-head="only">${rollOnly?'顯示全部學生':'🔍 看誰沒畫記'}</button>
+    </div>`:''}`;
+}
+document.getElementById('head-card').addEventListener('click', e=>{
+  const slot=e.target.closest('[data-school]'), btn=e.target.closest('[data-head]');
+  if(slot) goSlot(slot.dataset.school, slot.dataset.time);
+  else if(btn?.dataset.head==='all') quickAllCheck();
+  else if(btn) { rollOnly=!rollOnly; renderRollList(); if(rollOnly) document.getElementById('roll-list').scrollIntoView({block:'center'}); }
+});
+function goSlot(school, time) {
+  document.getElementById('roll-school-filter').value=school;
+  document.getElementById('roll-time-filter').value=time;
+  changeSlot();
+}
+function changeSlot() { warnMissing(); rollOnly=false; renderRollList(); }
+
+// 畫到一半就離開這一趟：提醒還有誰沒畫
+function warnMissing() {
+  const s=shownSlot;
+  if(!s || !s.school || !s.time || s.date!==currentRollDate) return;
+  const all=slotPool(s.school,s.time).all, left=unmarked(all);
+  if(!left.length || left.length===all.length) return;
+  missSlot=s;
+  document.getElementById('miss-title').textContent=`${s.school} ${ptLabel(s.time)}，還有 ${left.length} 位沒畫記`;
+  document.getElementById('miss-names').textContent=left.map(x=>x.name).join('、');
+  document.getElementById('miss-overlay').classList.remove('hidden');
+}
+function closeMiss() { document.getElementById('miss-overlay').classList.add('hidden'); }
+async function backToMiss() {
+  closeMiss(); shownSlot=null;
+  const s=missSlot, tab=document.querySelectorAll('.nav-btn')[0];
+  document.getElementById('roll-school-filter').value=s.school;
+  document.getElementById('roll-time-filter').value=s.time;
+  if(currentRollDate!==s.date || roster.ym!==s.date.slice(0,7)) {
+    currentRollDate=s.date;
+    if(!tab.classList.contains('active')) switchTab('roll', tab);
+    await loadRollForDate(s.date);
+  } else if(!tab.classList.contains('active')) switchTab('roll', tab);
+  document.getElementById('roll-school-filter').value=s.school;
+  document.getElementById('roll-time-filter').value=s.time;
+  rollOnly=true; renderRollList();
+}
+
+// 只畫目前這一趟；已標請假的不動
 async function quickAllCheck() {
-  const d=dateFromStr(currentRollDate);
-  const mapDow=(()=>{const w=d.getDay();return(w===0||w===6)?0:w;})();
-  const schoolF=document.getElementById('roll-school-filter')?.value||'';
-  syncTemps();
-  let pool=allStudents.filter(s=>mapDow>0&&shouldPickup(s,mapDow)&&!(rollRecords[s.id]?.status));
-  if(schoolF) pool=pool.filter(s=>s.school===schoolF);
-  pool=[...pool,...tmpStudents.filter(s=>!(rollRecords[s.id]?.status))];
-  pool.forEach(s=>{ rollRecords[s.id]={...(rollRecords[s.id]||{}),status:'ok'}; updateCardUI(s.id,'ok'); });
-  if(pool.length){
-    await postGAS({action:'saveDayRecords', date:currentRollDate, records:pool.map(s=>({studentId:s.id,status:'ok',notes:rollRecords[s.id]?.notes||''}))});
-    showToast(`✅ 已標記 ${pool.length} 位接到`);
-  } else showToast('已全部標記過了');
+  const s=shownSlot, date=currentRollDate;
+  if(!s || !s.school || !s.time) { showToast('請先選學校和時段'); return; }
+  const all=slotPool(s.school,s.time).all, pool=unmarked(all);
+  const need=all.filter(x=>rollRecords[x.id]?.status!=='no').length;
+  if(!pool.length) { showToast('已全部標記過了'); return; }
+  if(!confirm(`${s.school} ${ptLabel(s.time)}\n\n數到 ${need} 人、都對過臉了嗎？\n按確定，沒畫記的 ${pool.length} 位會全部畫成「接到」。`)) return;
+  const ids=pool.map(x=>x.id);
+  ids.forEach(id=>{ rollRecords[id]={...(rollRecords[id]||{}),status:'ok'}; });
+  renderRollList();
+  try {
+    const r=await postGAS({action:'saveDayRecords', date, records:ids.map(id=>({studentId:id,status:'ok',notes:rollRecords[id]?.notes||''}))});
+    if(r&&r.error) throw new Error(r.error);
+    showToast(`✅ 已標記 ${ids.length} 位接到`);
+  } catch(e) {
+    if(date===currentRollDate) await loadRollForDate(date);
+    showToast('⚠️ 可能沒有存到，請看一下畫記，再按一次', 4000);
+  }
 }
 
 async function clearAllRecords() {
@@ -1057,7 +1204,10 @@ async function addTmpStudent() {
   const el=document.getElementById('tmp-name');
   const name=el.value.trim().replace(/[｜：]/g,' ');
   if(!name){ showToast('請輸入姓名'); return; }
-  if(await saveTmp('TMP_'+Date.now(), `${TMP_TAG}：${name}`, name)) el.value='';
+  const school=document.getElementById('roll-school-filter').value, time=document.getElementById('roll-time-filter').value;
+  if(!school || !time){ showToast('請先在上面選學校和時段，人數才會算對',4000); return; }
+  // 編號記住是哪一趟：TMP_時間__時段_學校（第三段留空，和「改時間」的區分）
+  if(await saveTmp(`TMP_${Date.now()}__${time}_${school}`, `${TMP_TAG}：${name}`, name)) el.value='';
 }
 
 async function removeTmp(sid) {
@@ -1072,27 +1222,47 @@ async function removeTmp(sid) {
 }
 
 // ══ 電話 ══
+// 一格裡可能有兩個號碼，或寫了「耕福 2782-5161」這種文字，要拆成一支一支才撥得出去
+function splitPhones(text) {
+  const out=[];
+  String(text||'').split(/[\n\r,，、;；\/／]+/).forEach(part=>{
+    const label=part.replace(/[\d\-+()]+/g,' ').replace(/\s+/g,' ').trim();
+    (part.match(/\+?\(?\d[\d\-\s()]*\d/g)||[]).forEach(m=>{
+      const d=m.replace(/\D/g,'');
+      let nums=[m.trim()];
+      if(d.length>10 && !m.startsWith('+')) nums=/^(09\d{8})+$/.test(d)?d.match(/09\d{8}/g):m.trim().split(/\s+/);
+      nums.forEach(x=>{
+        let tel=x.replace(/[^\d+]/g,'');
+        if(/^9\d{8}$/.test(tel)) { tel='0'+tel; x=tel; }   // 試算表吃掉開頭的 0
+        if(tel.length>=7) out.push({label, show:x, tel});
+      });
+    });
+  });
+  return out;
+}
+function telList(s) {
+  return [['媽 M',s.phoneM],['爸 D',s.phoneD]].flatMap(([lbl,v])=>splitPhones(v).map(p=>({...p,label:p.label||lbl})));
+}
 function openPhoneModal(s) {
   if(!s){ showToast('找不到學生資料'); return; }
   document.getElementById('phone-modal-name').textContent =
     `${s.name}${s.class&&s.class!=='臨時'?' （'+s.class+'班）':''}`;
-  let html='';
-  if(s.phoneM) html+=phoneRow('媽 M', s.phoneM);
-  if(s.phoneD) html+=phoneRow('爸 D', s.phoneD);
-  if(!s.phoneM&&!s.phoneD) html='<p style="color:var(--gray);padding:16px 0;text-align:center">無電話資料</p>';
+  const raw=[s.phoneM,s.phoneD].filter(Boolean).join('　'), list=telList(s);
+  let html=list.map(phoneRow).join('');
+  if(!list.length) html=`<p style="color:var(--gray);padding:16px 0;text-align:center">${raw?escHtml(raw):'無電話資料'}</p>`;
+  if(s.notes) html+=`<p style="font-size:14px;color:#92400E;padding:10px 0">📝 ${escHtml(s.notes)}</p>`;
   document.getElementById('phone-modal-body').innerHTML=html;
   document.getElementById('phone-overlay').classList.remove('hidden');
 }
 
-function phoneRow(lbl, num) {
-  const cleanNum = num.replace(/\s/g,'');
+function phoneRow(p) {
   return `<div class="phone-item">
-    <span class="phone-lbl">${lbl}</span>
-    <div style="flex:1">
-      <div class="phone-num">${escHtml(num)}</div>
+    <span class="phone-lbl">${escHtml(p.label)}</span>
+    <div style="flex:1;min-width:0">
+      <div class="phone-num">${escHtml(p.show)}</div>
       <div class="phone-copy" style="font-size:11px;color:var(--gray);margin-top:2px">長按可複製號碼</div>
     </div>
-    <a href="tel:${cleanNum}" class="btn-call">📞 撥打</a>
+    <a href="tel:${p.tel}" class="btn-call">📞 撥打</a>
   </div>`;
 }
 function closePhoneModal(){ document.getElementById('phone-overlay').classList.add('hidden'); }
