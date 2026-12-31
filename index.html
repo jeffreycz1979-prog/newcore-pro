@@ -2322,7 +2322,6 @@ function sendReportEmail() {
   htmlBody += '</div>';
   fetch(API_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       action:      'sendReportEmail',
       authCode:    AUTH_CODE,
@@ -2337,7 +2336,7 @@ function sendReportEmail() {
   .then(function(r){ return r.json(); })
   .then(function(result){
     if (result && result.ok) showToast('✅ 已寄出至 ' + email);
-    else showToast('❌ 寄送失敗：' + (result && result.msg || ''));
+    else showToast('❌ 寄送失敗：' + (result && (result.msg || result.error) || '沒有收到原因'));
   })
   .catch(function(err){ showToast('❌ 寄送失敗：' + err.message); });
 }
